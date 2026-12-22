@@ -157,28 +157,94 @@ function rigHead(P,rx,ry,pal,sn,cs){
   }
   ctx.restore();
 }
+// Visual poses only. Both clients and solo use the same simulation clocks.
+const easePose=x=>{x=clamp(x,0,1);return x*x*(3-2*x)};
+const blendPose=(a,b,t)=>a.map((v,i)=>lerp(v,b[i],t));
+function pathPose(t,...keys){
+  for(let i=1;i<keys.length;i++){
+    const [u,...a]=keys[i-1],[v,...b]=keys[i];
+    if(t<=v)return blendPose(a,b,easePose((t-u)/(v-u)));
+  }
+  return keys.at(-1).slice(1);
+}
+function slamPath(style,t,h){
+  const set=[.12, .19,-.38],finish=[0,.64,-.42];
+  let v;
+  if(style==='windmill'){
+    // Shoulder-driven circle, across the chest, down, out and up.
+    const angle=2*Math.PI*easePose((t+.035)/.66);
+    v=[.21-.605*Math.sin(angle),.605*Math.cos(angle),-.34-.13*Math.sin(angle)];
+    v=blendPose(set,v,easePose(t/.085));
+    v=blendPose(v,finish,easePose((t-.51)/.115));
+  }else{
+    const arcs={
+      twoHand:[[.15,0,.11,-.43],[.35,0,.59,-.22],[.48,0,.72,-.13]],
+      oneHand:[[.15,.45,.03,-.37],[.34,.56,.47,-.24],[.51,.34,.69,-.25]],
+      tomahawk:[[.18,.25,.57,-.25],[.36,.21,.54,.36],[.49,.18,.73,.04]],
+      cockback:[[.14,.52,.05,-.1],[.32,.6,.13,.48],[.46,.58,.55,.21]],
+      cradle:[[.14,.41,-.25,-.32],[.28,-.1,-.17,-.49],[.4,.04,.19,-.54],[.53,.42,.51,-.37]]
+    };
+    v=pathPose(t,[0,...set],...(arcs[style]||arcs.twoHand),[.625,...finish]);
+  }
+  v[0]*=h;return v;
+}
+// Two equal-length segments in the plane defined by the desired bend.
+function jointPose(a,b,pole,len){
+  const d=b.map((v,i)=>v-a[i]),r=Math.hypot(...d)||.001;
+  const n=d.map(v=>v/r),dot=n.reduce((s,v,i)=>s+v*pole[i],0);
+  const bend=pole.map((v,i)=>v-dot*n[i]);
+  const k=Math.sqrt(Math.max(0,len*len-r*r/4))/(Math.hypot(...bend)||1);
+  return a.map((v,i)=>v+d[i]/2+k*bend[i]);
+}
 function drawPlayer(w,isYou){
-  const idx=online?(w.slot??online.slot):(isYou?0:1), actualOwner=online?onlineState?.owner:owner,actualShot=online?onlineState?.shot?.who:shot?.who;const owns=!previewProjection&&phase==='held'&&actualOwner===idx,guard=!previewProjection&&phase==='held'&&!owns;
-  const aiming=owns&&(isYou?charge!==null:online?w.charge!==null:aiCharge>0);
-  const dunking=!!w.dunking&&w.jump>0;const shooting=dunking||!previewProjection&&phase==='flight'&&actualShot===idx&&w.jump>0;
-  const reach=w.block>0||w.rebound>0||shooting;
+  const idx=online?(w.slot??online.slot):(isYou?0:1),actualOwner=online?onlineState?.owner:owner;
+  const s=online?onlineState?.shot:shot,preview=!!previewProjection;
+  const owns=!preview&&phase==='held'&&actualOwner===idx;
+  const guard=!preview&&phase==='held'&&!owns&&(!online||onlinePlayers[actualOwner]?.team!==w.team);
+  const aiming=owns&&(isYou?charge!=null:online?w.charge!=null:aiCharge>0);
   const stance=guard&&(online?w.guard:(isYou?keys.has('h'):true));
-  const anim=w.dribble*11, speed=Math.min(1,Math.hypot(w.vx,w.vz)/4.5);
-  const chasing=!!w.chase&&w.jump>0;const lift=w.jump>0?Math.sin(Math.PI*w.jump/w.jumpDur)*(dunking?1.26:chasing?.96:.57):0;
-  // Face movement while running, the ball handler while guarding, or the hoop when shooting.
+  const age=!preview&&online&&!onlineState.paused?clamp((performance.now()-lastSnapshot)/1000,0,.05):0;
+  const shooting=!preview&&phase==='flight'&&s?.who===idx;
+  const dunking=preview?w.dunking:shooting&&s.dunk;
+  const t=dunking?clamp(preview?1-w.jump/w.jumpDur:(s.t+age)/s.dur,0,1):0;
+  const jump=w.jump>0?clamp(1-(w.jump-age)/w.jumpDur,0,1):0;
+  const air=Math.sin(Math.PI*jump),chasing=w.chase&&w.jump>0;
+  const style=w.dunkStyle||'twoHand';
+  const anim=(w.dribble+age)*11,speed=preview?0:Math.min(1,Math.hypot(w.vx,w.vz)/4.5);
+  const step=w.moveType==='STEPBACK',duration=step?.40:.34;
+  const moving=owns&&!aiming&&w.move>age, tween=moving&&w.moveType==='TWEEN';
+  const u=moving?clamp(1-(w.move-age)/duration,0,1):1;
+  // A second tap can interrupt the crossover before the first bounce.
+  // Start on the side where the ball was last drawn, even on a fast double tap.
+  if(!owns){w.lastGrip=null;w.handFlip=1;w.entry=null}
+  if(moving&&(!w.inMove||w.move>w.prevMove+.001||w.prevKind!==w.moveType)){
+    w.entry=w.lastGrip;
+    if(w.entry&&Math.abs(w.entry[0])>.05)w.handFlip=-Math.sign(w.entry[0])*w.hand;
+  }
+  w.inMove=moving;w.prevMove=w.move;w.prevKind=w.moveType;
+  const h=(w.hand||1)*(w.handFlip||1);
+  const cut=Math.sin(Math.PI*u),split=tween?Math.min(1,cut*1.65):0;
   const target=guard?(online?onlinePlayers[actualOwner]||p:isYou?a:p):hoop;
-  const goalYaw=previewProjection?Math.PI:aiming||shooting||stance||speed<.15?Math.atan2(target.x-w.x,-(target.z-w.z)):w.face;
-  if(w.visualYaw===undefined||!active)w.visualYaw=goalYaw;
-  const delta=Math.atan2(Math.sin(goalYaw-w.visualYaw),Math.cos(goalYaw-w.visualYaw));
-  w.visualYaw+=delta*.25;
+  const facing=Math.atan2(target.x-w.x,w.z-target.z);
+  const goalYaw=preview?Math.PI:aiming||shooting||stance||moving||speed<.15?facing:w.face;
+  if(w.visualYaw===undefined||!active||preview)w.visualYaw=goalYaw;
+  const dt=clamp(now-(w.poseTime??now-.016),0,.065);w.poseTime=now;
+  w.visualYaw+=Math.atan2(Math.sin(goalYaw-w.visualYaw),Math.cos(goalYaw-w.visualYaw))*(1-Math.exp(-dt*(moving?24:14)));
   const sn=Math.sin(w.visualYaw),cs=Math.cos(w.visualYaw);
-  const wobble=w.stun>0?Math.sin(Math.PI*Math.min(1,w.stun/w.stunMax))+.25:0;const squat=wobble*.22+(stance?.14:0)+(aiming?.08:0)+(w.move>0&&w.moveType==='TWEEN'?.08:0);
-  const bob=speed*.027*Math.cos(anim*2);
-  const hipY=.91-squat+bob,shoulderY=1.48-squat+bob;
-  const lean=speed*.075+(stance?.05:0)+(chasing?.12:0);
-  const torsoX=wobble*w.stunSide*.22+(w.move>0?w.hand*.055:0);
-  const bodyScale=previewProjection?build().size:online?(w.size||1):(isYou?build().size:1.035);const world=(x,y,z)=>({x:w.x+(x*cs-z*sn)*bodyScale,y:y*bodyScale+lift,z:w.z+(x*sn+z*cs)*bodyScale});
-  const local=(x,y,z=0)=>world(x,y,z);
+  const bodyScale=preview?build().size:online?(w.size||1):(isYou?build().size:1.035);
+  const wobble=w.stun>0?Math.sin(Math.PI*Math.min(1,w.stun/w.stunMax))+.22:0;
+  const gather=aiming?easePose((isYou?charge:online?w.charge:aiCharge)/.22):0;
+  const squat=wobble*.24+(stance?.16:0)+gather*.115+cut*(tween?.18:.115)+(w.screen?.1:0)+
+    (dunking?.15*(1-easePose(t/.16))+.17*Math.sin(Math.PI*clamp((t-.81)/.19,0,1)):0);
+  const bob=-speed*.037*Math.cos(anim*2)*(1-cut)*(1-air)+.008*Math.sin(anim*.29);
+  const hipY=.91-squat+bob,shoulderY=hipY+.57;
+  const lean=.035+speed*.065+(stance?.08:0)+(chasing?.13:0)+cut*.115;
+  const torsoX=wobble*w.stunSide*.24+(moving?h*.125*Math.sin(Math.PI*(u-.46))*cut:0);
+  const launch=dunking?Math.max(0,1-((t-.54)/(t<.54?.54:.46))**2):0;
+  const lift=dunking?launch*(3.33-2.12*bodyScale):air*(chasing?.96:shooting?.37:.57)+(moving&&step?.105*cut:0);
+  const align=dunking&&!preview?easePose((t-.24)/.36)*(1-easePose((t-.71)/.29)):0;
+  const ox=lerp(w.x,hoop.x-.42*sn*bodyScale,align),oz=lerp(w.z,hoop.z+.42*cs*bodyScale,align);
+  const local=(x,y,z=0)=>({x:ox+(x*cs-z*sn)*bodyScale,y:y*bodyScale+lift,z:oz+(x*sn+z*cs)*bodyScale});
   const screen=P=>project(P.x,P.y,P.z);
   const primitives=[];
   const depth=P=>P.z+P.y*.422;
@@ -186,26 +252,27 @@ function drawPlayer(w,isYou){
   function volume(A,B,ra,rb,pal,bulge=.06,bias=0){const U=screen(A),V=screen(B);primitives.push({d:depth(center(A,B))+bias,paint:()=>rigVolume(U,V,U.f*ra,V.f*rb,pal,bulge)});}
   function oval(A,rx,ry,pal,bias=0,angle=0){const U=screen(A);primitives.push({d:depth(A)+bias,paint:()=>rigOval(U,U.f*rx,U.f*ry,pal,angle)});}
   const skin=rigPalette(w.skin||'#a1a9ae'),joint=skin,jersey=rigPalette(w.shirt||'#c8ef74'),shorts=rigPalette(w.shorts||'#293a40'),shoe=rigPalette(w.shoes||'#dbe2dd');
-  // Feet and independently bending hips, knees, elbows and shoulders.
   for(const side of [-1,1]){
-    const stride=chasing?side*.8:Math.sin(anim+(side===1?Math.PI:0))*speed;
-    const rise=Math.max(0,-stride)*.12;
-    const spread=(stance?.075:0)+(w.screen?.12:0)+wobble*.11;
-    const hip=local(side*.135+torsoX,hipY,0);
-    const knee=local(side*(.14+spread*.8),.50-squat*.38+rise*.25,-.06+stride*.20-(stance?.12:0));
-    const ankle=local(side*(.16+spread),.105+rise,stride*.29);
-    const sock=local(side*(.16+spread),.20+rise,stride*.29);
-    const heel=local(side*(.16+spread),.079+rise,stride*.29+.065);
-    const toe=local(side*(.16+spread),.064+rise,stride*.29-.15);
+    const stride=side*Math.sin(anim)*speed*(1-cut)*(1-air);
+    const rise=Math.max(0,side*Math.cos(anim))**2*speed*.19*(1-cut)*(1-air);
+    const spread=(stance?.135:0)+(w.screen?.12:0)+wobble*.13+cut*.116;
+    const hipPos=[side*.135+torsoX,hipY,0],hip=local(...hipPos);
+    const az=stride*.30-side*h*split*.33+(moving&&step?.22*cut:0)+air*(side===h?-.19:.29);
+    const ay=.105+rise+air*(side===h?.20:.09)+(moving&&step&&side===h?.09*cut:0);
+    const ax=side*(.16+spread)+wobble*w.stunSide*.06;
+    const foot=[ax,ay,az],k=jointPose(hipPos,foot,[side*(.25+split*.85),0,-1],.414);
+    const knee=local(...k),ankle=local(...foot),sock=local(...blendPose(foot,k,.24));
+    const heel=local(ax,ay-.026+rise*.28,az+.065);
+    const toe=local(ax+side*.035,ay-.041-air*.075,az-.15);
     volume({...heel,y:heel.y-.025},{...toe,y:toe.y-.025},.091,.091,MANNEQUIN.shorts,.03,.01);
     volume(heel,toe,.078,.090,shoe,.05,.024);
     volume(ankle,sock,.063,.069,shoe,.02);
     volume(knee,sock,.086,.060,skin,.16);
     oval(knee,.087,.083,joint,.006);
     volume(hip,knee,.122,.080,skin,.14);
-    const hem=local(side*(.14+spread*.48),hipY-.29,-.025+stride*.12);
+    const hem=local(...blendPose(hipPos,k,.69));
     volume(hip,hem,.145,.137,shorts,.02,.035);
-    volume(local(side*(.14+spread*.48),hipY-.275,-.025+stride*.12),hem,.138,.137,jersey,0,.04);
+    volume(local(...blendPose(hipPos,k,.64)),hem,.138,.137,jersey,0,.04);
   }
   // Tapered jersey, pelvis, shoulders and neck. The rounded chest and waist
   // have different widths just like an articulated artist's mannequin.
@@ -222,31 +289,95 @@ function drawPlayer(w,isYou){
   const HP=screen(head);
   primitives.push({d:depth(head)+.025,paint:()=>rigHead(HP,HP.f*headWidth,HP.f*.161,skin,sn,cs)});
   if(w.hair&&w.hair!=='bald'){const hair=rigPalette(w.hairColor||'#211710'),style=w.hair;primitives.push({d:depth(head)+.05,paint:()=>{const rx=HP.f*headWidth,ry=HP.f*.161;if(style==='curly'||style==='afro'){const size=style==='afro'?1.28:1.03;for(let i=0;i<7;i++){const angle=Math.PI+i*Math.PI/6;const x=HP.x+Math.cos(angle)*rx*.78*size,y=HP.y+Math.sin(angle)*ry*.69*size-ry*.28;rigOval({x,y},rx*.36*size,ry*.35*size,hair);}}else{ctx.save();ctx.translate(HP.x,HP.y);ctx.scale(rx,ry);ctx.beginPath();ctx.moveTo(-.97,-.1);ctx.bezierCurveTo(-1,-1.36,1,-1.36,.97,-.1);ctx.quadraticCurveTo(.55,-.51,0,-.49);ctx.quadraticCurveTo(-.55,-.51,-.97,-.1);ctx.fillStyle=hair[2];ctx.fill();ctx.restore();}}});}const faceFacing=-cs;
-  // Independent hand poses: dribble, charge, release, defensive reach, steal.
-  for(const side of [-1,1]){
-    const shoulder=local(torsoX+side*.252,shoulderY-.02,-lean);
-    const armSwing=Math.sin(anim+(side===1?0:Math.PI))*speed*.14;
-    let E=[torsoX+side*.305,shoulderY-.25,-lean+armSwing];
-    let hand=[torsoX+side*.32,shoulderY-.52,-lean+armSwing*.7];
-    if(stance){E=[side*.43,shoulderY-.19,-.12];hand=[side*.56,shoulderY-.14,-.23];}
-    if(aiming){E=[side*.20,shoulderY-.02,-.18];hand=[side*.115,shoulderY+.23,-.25];}
-    if(reach){E=[side*(shooting?.19:.29),shoulderY+.29,-.14];hand=[side*(shooting?.10:.25),shoulderY+.51,-.23];}
-    if(chasing){E=side===1?[.24,shoulderY+.27,-.27]:[-.32,shoulderY-.19,.18];hand=side===1?[.18,shoulderY+.72,-.48]:[-.48,shoulderY-.35,.33];}else if(dunking){const style=w.dunkStyle||'twoHand',poster=w.posterPose?Math.sin(Math.PI*w.jump/w.jumpDur)*.18:0;if(style==='oneHand'){E=[side*.38,shoulderY-.12,.04+poster];hand=[side*.48,shoulderY-.34,.12-poster]}else if(style==='tomahawk'){const wind=Math.sin(Math.PI*w.jump/w.jumpDur)*.42;E=[side*.25,shoulderY+.34,.06+wind+poster];hand=[side*.1,shoulderY+.76,-.34+wind]}else if(style==='windmill'){const swing=Math.sin(Math.PI*w.jump/w.jumpDur)*.55;E=[side*.18,shoulderY+.14,.18-swing*.25];hand=[side*.58,shoulderY+.12,-.22+swing]}else if(style==='cockback'){const cock=Math.sin(Math.PI*w.jump/w.jumpDur)*.28;E=[side*.16,shoulderY+.42,-.26-cock];hand=[side*.03,shoulderY+.92,-.62-cock-poster]}else if(style==='cradle'){const cradle=Math.sin(Math.PI*w.jump/w.jumpDur)*.18;E=[side*.12,shoulderY+.08,-.08];hand=[side*.22,shoulderY+.26,-.48-cradle]}else{E=[side*.25,shoulderY+.36,.05+poster];hand=[side*.15,shoulderY+.72,-.28+poster];}}else if(w.screen){E=[side*.28,shoulderY-.27,-.12];hand=[side*.08,shoulderY-.37,-.22];}else if(w.steal>0){E=[side*.34,shoulderY-.13,-.21];hand=[side*.32,shoulderY-.06,-.49];}
-    let elbow=local(...E),palm=local(...hand);
-    if(owns&&!aiming&&!reach&&side===w.hand){
-      // Follow the existing ball position without changing its bounce or physics.
-      // When the ball is low the arm extends; during contact it tracks the ball.
-      const bx=ball.x-w.x,bz=ball.z-w.z;
-      const tx=bx*cs+bz*sn,tz=-bx*sn+bz*cs;
-      hand=[clamp(tx,-.55,.55),clamp(ball.y+.135,.68,shoulderY-.29),clamp(tz,-.37,.37)];
-      elbow=local((side*.34+hand[0])*.5,shoulderY-.25,hand[2]*.58-.05);
-      palm=local(...hand);
+  let b=null,visual=null;
+  const bounce=Math.abs(Math.cos((w.dribble+age)*8.6));
+  const release=shooting&&!dunking?clamp((s.t+age)/.14,0,1):0;
+  if(owns){
+    b=[h*.416,.132/bodyScale+.87*bounce,-.24-speed*.105];
+    if(moving){
+      const x=2*u-1;
+      // Ball bounces once at the midpoint. The lead leg clears the diagonal lane.
+      const lateral=tween?x:.72*Math.sin(x*Math.PI/2)+.28*x;
+      b=[h*(.416+(tween?.025:.21)*cut)*lateral,.132/bodyScale+.87*(1-(1-Math.abs(x))**2)*(tween?1:1-.31*cut),
+        tween?lerp(-.36,.27,u)-.51*easePose((u-.77)/.23):-.24-.145*cut];
     }
+    if(moving&&w.entry)b=blendPose(w.entry,b,easePose(u/.28));
+    if(aiming)b=blendPose([h*.32,.96,-.27],[h*.105,shoulderY+.21,-lean-.36],gather);
+    w.lastGrip=b;
+  }else if(dunking){
+    const path=slamPath(style,t,h);
+    b=[path[0],shoulderY+path[1],path[2]];
+  }else if(shooting&&s.t<.14)b=[h*.105,shoulderY+.21+.32*release,-lean-.36];
+  if(b){
+    visual=local(...b);
+    if(dunking&&t>.625){
+      const f=clamp((t-.625)/.375,0,1),fall=f*f;
+      visual={x:preview?0:lerp(hoop.x,ball.x,fall),y:3.29-(preview?2.75:.24)*fall,z:preview?.42:lerp(hoop.z,ball.z,fall)};
+    }else if(shooting&&!dunking){
+      for(const key of ['x','y','z'])visual[key]=lerp(visual[key],ball[key],easePose(release));
+    }
+    // Include the ball in limb sorting so the near leg really occludes it.
+    primitives.push({d:depth(visual)+.02,paint:()=>drawBall(visual)});
+  }
+  const passing=!preview&&phase==='pass'&&idx===actualOwner;
+  const catching=!preview&&phase==='pass'&&!passing&&dist(w,ball)<1.3;
+  for(const side of [-1,1]){
+    const root=[torsoX+side*.252,shoulderY-.02,-lean],shoulder=local(...root);
+    const swing=side*Math.sin(anim)*speed;
+    let hand=[torsoX+side*.34,shoulderY-.54+.24*speed,-lean-.16-swing*.38];
+    let pole=[side*.45,-.5,1],flick=0;
+    if(stance)hand=[side*.69,shoulderY-.10+side*.075,-.34];
+    if(w.screen)hand=[side*.065,shoulderY-.33,-.26];
+    if(wobble)hand=[side*.67,shoulderY-.17+side*.18,-.17];
+    if(w.steal>0&&side===1){
+      const lunge=Math.sin(Math.PI*clamp((.72-w.steal)/.38,0,1));
+      hand=blendPose(hand,[-.055,shoulderY-.28,-.64],lunge);
+    }
+    if(passing||catching){
+      const d=Math.max(.01,dist(w,ball)),r=clamp(d,.22,.57);
+      hand=[side*.13+r*((ball.x-w.x)*cs+(ball.z-w.z)*sn)/d,1.29,
+        r*((ball.z-w.z)*cs-(ball.x-w.x)*sn)/d];
+    }
+    if(w.block>0||w.rebound>0||chasing){
+      const extension=easePose(jump/.32)*(1-easePose((jump-.62)/.38));
+      const high=chasing&&side<0?[-.53,shoulderY-.26,.28]:
+        [side*(w.rebound?.135:.31),shoulderY+(chasing?.51:.59),-lean-(chasing?.43:.24)];
+      hand=blendPose(hand,high,extension);
+    }
+    if(owns&&!aiming){
+      const receive=side===h;
+      const weight=moving?easePose(((receive?u:1-u)-.31)/.46):+receive;
+      const reach=[torsoX+side*.51,shoulderY-.29,-lean-.29];
+      const contact=[b[0]+side*.027,Math.max(shoulderY-.59,b[1]+.12),b[2]+.025];
+      if(moving)contact[0]=lerp(side*.25,contact[0],easePose(Math.abs(2*u-1)*2));
+      hand=blendPose(reach,contact,weight);
+    }
+    if(aiming||shooting&&!dunking&&w.jump>0){
+      const start=aiming?b:[h*.105,shoulderY+.21,-lean-.36];
+      const guide=side!==h;
+      hand=blendPose([start[0]+side*(guide?.127:.045),start[1]-(guide?.015:.11),start[2]+.05],
+        [side*(guide?.24:.10),shoulderY+(guide?.31:.59),-lean-.35],easePose(release));
+      pole=[side*.26,-1,-.4];flick=release;
+      if(!aiming)hand=blendPose(hand,[side*.38,shoulderY-.44,-.21],easePose((jump-.59)/.41));
+    }
+    if(dunking){
+      const off=side!==h&&style!=='twoHand';
+      const grip=[b[0]+side*(style==='twoHand'?.12:.025),b[1]-.07,b[2]+.065];
+      const balance=[side*.64,shoulderY-.29,.18];
+      hand=off?blendPose(grip,balance,easePose(t/.16)):grip;
+      if(!off){
+        pole=[side*.55,-.6,1];
+        hand=blendPose(hand,[side*.21,shoulderY+.32,-.54],easePose((t-.625)/.11));
+        flick=easePose((t-.59)/.11);
+      }
+      hand=blendPose(hand,[side*.42,shoulderY-.47,-.24],easePose((t-.73)/.27));
+    }
+    const elbow=local(...jointPose(root,hand,pole,.343)),palm=local(...hand);
     oval(shoulder,.099,.105,skin,.005);
     volume(shoulder,elbow,.097,.066,skin,.19);
     oval(elbow,.064,.064,skin,.009);
     volume(elbow,palm,.078,.043,skin,.20);
-    const finger={x:palm.x+(palm.x-elbow.x)*.15,y:palm.y+(palm.y-elbow.y)*.15,z:palm.z+(palm.z-elbow.z)*.15};
+    const finger={x:palm.x+(palm.x-elbow.x)*.15,y:palm.y+lerp((palm.y-elbow.y)*.15,-.092,flick),z:palm.z+(palm.z-elbow.z)*.15};
     volume(palm,finger,.057,.048,skin,.05,.019);
   }
   // Jersey number follows the visible front or back of the turning torso.
@@ -261,11 +392,14 @@ function drawPlayer(w,isYou){
   // Draw the ground marker beneath the model, then paint 3D-space parts back to front.
   if(isYou&&!previewProjection){const ring=[];for(let i=0;i<=28;i++){const t=i/28*Math.PI*2;ring.push([w.x+Math.cos(t)*.48,.02,w.z+Math.sin(t)*.48]);}line(ring,'#d8ff82',2);}
   primitives.sort((a,b)=>a.d-b.d);for(const part of primitives)part.paint();
-  if(previewProjection)return;const label=screen(local(0,2.18,0));
+  if(previewProjection)return;const label=screen(local(0,dunking||shooting||w.jump>0?2.53:2.18,0));
   ctx.font='800 '+Math.max(10,label.f*.17)+'px system-ui';ctx.textAlign='center';ctx.textBaseline='alphabetic';ctx.fillStyle=isYou?'#e5ff9e':'#fff2df';ctx.strokeStyle='#18251d';ctx.lineWidth=3;const tag=w.stun>0?'STUMBLED':isYou?'YOU':online?(w.team===p.team?'TEAMMATE':'OPPONENT'):'CPU';if(w.stun>0)ctx.fillStyle='#ffd06b';ctx.strokeText(tag,label.x,label.y);ctx.fillText(tag,label.x,label.y);
 }
-function drawBall(){const q=project(ball.x,ball.y,ball.z),s=project(ball.x,0,ball.z);ellipse(s.x,s.y,s.f*.15,s.f*.055,'#1118');const r=q.f*.13;circle(q.x,q.y,r,'#e58a36','#633a24',Math.max(1,r*.12));ctx.save();ctx.beginPath();ctx.arc(q.x,q.y,r,0,Math.PI*2);ctx.clip();ctx.strokeStyle='#67391f';ctx.lineWidth=Math.max(1,r*.12);ctx.beginPath();ctx.moveTo(q.x-r,q.y);ctx.lineTo(q.x+r,q.y);ctx.moveTo(q.x,q.y-r);ctx.quadraticCurveTo(q.x-r*.6,q.y,q.x,q.y+r);ctx.stroke();ctx.restore()}
-const backdrop=document.createElement('canvas');function render(){if(backdrop.width!==canvas.width||backdrop.height!==canvas.height){backdrop.width=canvas.width;backdrop.height=canvas.height;const main=ctx;ctx=backdrop.getContext('2d',{alpha:false});ctx.setTransform(scale,0,0,scale,0,0);drawCourt();drawHoop();ctx=main;}ctx.drawImage(backdrop,0,0,W,H);const players=online&&onlinePlayers.length?onlinePlayers:[p,a];for(const w of players)drawShadow(w);const objects=[...players.map(w=>({z:w.z,draw:()=>drawPlayer(w,w===p)})),{z:ball.z,draw:drawBall}].sort((a,b)=>a.z-b.z);objects.forEach(o=>o.draw());}
+function drawBall(ball){const q=project(ball.x,ball.y,ball.z),s=project(ball.x,0,ball.z);if(!previewProjection)ellipse(s.x,s.y,s.f*.15,s.f*.055,'#1118');const r=q.f*.13;circle(q.x,q.y,r,'#e58a36','#633a24',Math.max(1,r*.12));ctx.save();ctx.beginPath();ctx.arc(q.x,q.y,r,0,Math.PI*2);ctx.clip();ctx.translate(q.x,q.y);ctx.rotate((previewProjection?previewPlayer.dribble:now)*6);ctx.translate(-q.x,-q.y);ctx.strokeStyle='#67391f';ctx.lineWidth=Math.max(1,r*.12);ctx.beginPath();ctx.moveTo(q.x-r,q.y);ctx.lineTo(q.x+r,q.y);ctx.moveTo(q.x,q.y-r);ctx.quadraticCurveTo(q.x-r*.6,q.y,q.x,q.y+r);ctx.stroke();ctx.restore()}
+const backdrop=document.createElement('canvas');function render(){if(backdrop.width!==canvas.width||backdrop.height!==canvas.height){backdrop.width=canvas.width;backdrop.height=canvas.height;const main=ctx;ctx=backdrop.getContext('2d',{alpha:false});ctx.setTransform(scale,0,0,scale,0,0);drawCourt();drawHoop();ctx=main;}ctx.drawImage(backdrop,0,0,W,H);const players=online&&onlinePlayers.length?onlinePlayers:[p,a];for(const w of players)drawShadow(w);const objects=players.map(w=>({z:w.z,draw:()=>drawPlayer(w,w===p)}));
+const flight=online?onlineState?.shot:shot;
+if(phase!=='held'&&!(phase==='flight'&&flight&&(flight.dunk||flight.t<.14)))objects.push({z:ball.z,draw:()=>drawBall(ball)});
+objects.sort((a,b)=>a.z-b.z).forEach(o=>o.draw());}
 function hud(){const mode=phase==='held'&&(owner===0||online&&onlineState?.players[onlineState.owner]?.team===p.team)?'OFFENSE':'DEFENSE';if(mode!==lastMode){lastMode=mode;$('mode').textContent=mode;$('keys').innerHTML=mode==='OFFENSE'?'<kbd>WASD</kbd> Move · <kbd>J</kbd> Cross<br><kbd>J J</kbd> Tween · <kbd>K</kbd> Stepback<br>Counter a reach with a dribble move.<br><kbd>H</kbd> Hold and release to shoot<br><kbd>I</kbd> Directional pass<br><kbd>Shift</kbd> Sprint · <kbd>Shift + H</kbd> Dunk<br><kbd>O</kbd> Screen (off-ball teammate)':'<kbd>WASD</kbd> Move · <kbd>Space</kbd> Block<br><kbd>H</kbd> Hold on-ball defense<br><kbd>J</kbd> Steal · <kbd>K</kbd> Rebound jump<br><kbd>Shift</kbd> Sprint<br>Shift + WASD, then Space from behind: chasedown block.<br>Timed meter appears on poster dunk tries.'}$('poss').textContent=phase==='held'?(owner===0?'YOUR BALL':online?(onlineState?.players[onlineState.owner]?.team===p.team?'TEAMMATE BALL':'OPPONENT BALL'):'CPU BALL'):phase==='loose'?'LOOSE BALL':phase==='flight'?'SHOT IN AIR':phase==='pass'?'PASS IN AIR':'CHECK BALL';$('clock').textContent=Math.max(0,Math.ceil(clock))+'s possession';$('notice').textContent=noticeTime>0?notice:'';$('notice').style.color=notice.startsWith('GREEN RELEASE')?'#c7ff74':notice.includes('ANKLE BREAKER')?'#ffd06b':(notice.includes('POSTER')||notice.includes('CHASEDOWN'))?'#8ed0ff':'white';const poster=posterState();const gNow=greenZone();$('pressure').textContent=poster?'POSTER CONTEST · TIME SPACE IN GREEN':phase==='held'&&owner===0?`${build().name.toUpperCase()} · ${pressureText(gNow.c)} · ${Math.round(gNow.c*100)}%`:'';$('pressure').style.color=poster?'#8ed0ff':gNow.c<.25?'#d8ff82':gNow.c<.55?'#ffe3a1':'#ff9a83';const showPoster=!!poster,showShot=charge!==null&&!showPoster;$('meter').classList.toggle('show',showPoster||showShot);$('meterLabel').classList.toggle('show',showPoster||showShot);if(showPoster){$('green').style.left=(poster.mid-poster.half)*100+'%';$('green').style.width=poster.half*200+'%';$('fill').style.width=poster.progress*100+'%';$('needle').style.left=poster.progress*100+'%';$('meterLabel').textContent='PRESS SPACE IN THE GREEN TO BLOCK'}else if(showShot){const g=greenZone();$('green').style.left=(g.mid-g.half)*100+'%';$('green').style.width=g.half*200+'%';$('fill').style.width=charge*100+'%';$('needle').style.left=charge*100+'%';$('meterLabel').textContent='RELEASE H IN THE GREEN'}}
 
 let online=null,onlineState=null,onlinePlayers=[],selectedMode='ai',inputChain=Promise.resolve(),onlineSeq=0,lastSnapshot=0,localCharge=null;
@@ -288,6 +422,16 @@ function showTab(id){if(id==='rankTab')refreshRank();for(const btn of document.q
 for(const btn of document.querySelectorAll('.lobby-tabs button'))btn.onclick=()=>showTab(btn.dataset.tab);
 for(const btn of document.querySelectorAll('.mode-option'))btn.onclick=()=>{if(online)return;selectedMode=btn.dataset.mode;for(const b of document.querySelectorAll('.mode-option'))b.classList.toggle('selected',b===btn);$('play').textContent=selectedMode==='ai'?'Play vs AI':'Create '+selectedMode+' room';};
 $('inviteToggle').onclick=()=>{$('invitePanel').hidden=!$('invitePanel').hidden;};$('copyRoom').onclick=async()=>{const code=$('roomCode').value.trim();if(!code)return statusOnline('Create a room first.');try{await navigator.clipboard.writeText(code);statusOnline('Copied room code: '+code);}catch(e){$('roomCode').select();statusOnline('Select and copy this room code: '+code);}};
-$('refreshRank').onclick=refreshRank;let previewDunkStart=-10000;$('previewDunk').onclick=()=>{previewDunkStart=performance.now();};const previewCanvas=$('preview'),previewCtx=previewCanvas.getContext('2d'),previewPlayer=makePlayer(0,0,'#a1a9ae','#c8ef74');let lastPreview=0;function renderPreview(t){if($('overlay').hidden||t-lastPreview<50)return;lastPreview=t;const w=Math.max(1,previewCanvas.clientWidth),h=Math.max(1,previewCanvas.clientHeight);if(previewCanvas.width!==w||previewCanvas.height!==h){previewCanvas.width=w;previewCanvas.height=h;}previewCtx.clearRect(0,0,w,h);const old=ctx;ctx=previewCtx;previewProjection={w,h,f:Math.min(w*1.05,h*(t-previewDunkStart<720?.24:.36))};Object.assign(previewPlayer,custom.appearance,{visualYaw:Math.PI,dribble:t/1000,face:Math.PI,dunking:t-previewDunkStart<720,jump:Math.max(0,.72-(t-previewDunkStart)/1000),jumpDur:.72});ellipse(w*.5,h*.85,w*.22,Math.max(3,h*.018),'#ffffff0c');drawPlayer(previewPlayer,true);previewProjection=null;ctx=old;}
+$('refreshRank').onclick=refreshRank;let previewDunkStart=-10000;$('previewDunk').onclick=()=>{previewDunkStart=performance.now();};const previewCanvas=$('preview'),previewCtx=previewCanvas.getContext('2d'),previewPlayer=makePlayer(0,0,'#a1a9ae','#c8ef74');let lastPreview=0;function renderPreview(t){if($('overlay').hidden||t-lastPreview<25)return;lastPreview=t;const w=Math.max(1,previewCanvas.clientWidth),h=Math.max(1,previewCanvas.clientHeight);if(previewCanvas.width!==w||previewCanvas.height!==h){previewCanvas.width=w;previewCanvas.height=h;}previewCtx.clearRect(0,0,w,h);const old=ctx;ctx=previewCtx;previewProjection={w,h,f:Math.min(w*1.05,h*(t-previewDunkStart<1200?.214:.36))};Object.assign(previewPlayer,custom.appearance,{visualYaw:Math.PI,dribble:t/1000,face:Math.PI,dunking:t-previewDunkStart<1200,jump:Math.max(0, .72-(t-previewDunkStart)*.0006),jumpDur:.72});ellipse(w*.5,h*.85,w*.22,Math.max(3,h*.018),'#ffffff0c');if(previewPlayer.dunking){
+  const r=previewProjection.f*.245,q=project(0,3.05,.42);
+  for(let i=-2;i<=2;i++){
+    ctx.strokeStyle='#e4e8e7aa';ctx.lineWidth=1.3;ctx.beginPath();
+    ctx.moveTo(q.x+i*r*.48,q.y);ctx.lineTo(q.x+i*r*.32,q.y+1.45*r);ctx.stroke();
+  }
+  ctx.beginPath();ctx.ellipse(q.x,q.y,r,r*.18,0,0,Math.PI*2);
+  ctx.strokeStyle='#e96330';ctx.lineWidth=3;ctx.stroke();
+}
+drawPlayer(previewPlayer,true);previewProjection=null;ctx=old;}
 resetPossession(0);function loop(t){const elapsed=(t-lastFrame)/1000;lastFrame=t;const dt=Math.min(.05,Math.max(0,elapsed));tick(dt);if($('overlay').hidden){render();hud();}else renderPreview(t);frames++;fpsTime+=elapsed;if(fpsTime>=.8){$('fps').textContent=Math.round(frames/fpsTime)+' FPS'+(online?.ping!=null?' · '+Math.round(online.ping)+' ms':'');frames=0;fpsTime=0;}requestAnimationFrame(loop)}requestAnimationFrame(loop);
 </script></body></html>
+
