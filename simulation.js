@@ -72,8 +72,8 @@ class Game {
  zone(i){
   const p=this.players[i],b=p.build.attrs,c=this.contest(i),d=dist(p,hoop),r=p.keys.has('shift')&&d<2.4&&b.dunk>=65&&b.vertical>=50?b.dunk:d<1.35?Math.max(b.close,b.standing*.9+b.strength*.1):d<2.4?Math.max(b.layup,b.dunk*.85+b.vertical*.15):d<6.75?b.mid:b.three;
   const boost=p.keys.has('shift')&&d<2.4&&b.dunk>=65&&b.vertical>=50?tier(p,'Rim Attacker'):d<1.35?(b.close>=b.standing*.9+b.strength*.1?tier(p,'Paint Touch'):tier(p,'Standing Power')):d<2.4?tier(p,'Layup Artist'):d<6.75?tier(p,'Midrange Ace'):tier(p,'Deep Range');
-  const base=.055+(r-60)*.0018+boost*.012+c*tier(p,'Contest Finisher')*.008;
-  return {mid:.76,half:clamp(base*(1-(.87-(d>=2.4?tier(p,'Contest Finisher')*.055:0))*c)-Math.max(0,d-6.75)*.009,.008,.19),c,d,rating:r,boost};
+  const base=.032+(r-60)*.00085+boost*.0095+c*tier(p,'Contest Finisher')*.005;
+  return {mid:.76,half:clamp(base*(1-(.87-(d>=2.4?tier(p,'Contest Finisher')*.055:0))*c)-Math.max(0,d-6.75)*.006,.024,.115),c,d,rating:r,boost};
  }
  posterWindow(defIdx,atkIdx){
   const d=this.players[defIdx],a=this.players[atkIdx];
@@ -87,7 +87,7 @@ class Game {
   if(this.winner!==null)return;const p=this.players[i];if(!['w','a','s','d','j','k','h',' ','i','shift','o'].includes(k))return;
   if(!down){p.keys.delete(k);if(k==='h'&&p.charge!==null){const t=p.charge;p.charge=null;this.shoot(i,t);}return;}
   if(p.keys.has(k))return;p.keys.add(k);const own=this.phase==='held'&&this.owner===i;
-  if(k==='h'&&own&&p.stun<=0){p.charge=0;p.chargeTime=dist(p,hoop)<2.4?.72:1.05;}
+  if(k==='h'&&own&&p.stun<=0){p.charge=0;p.chargeTime=dist(p,hoop)<2.4?.60:.75;}
   if(k==='i'&&own&&p.stun<=0)this.pass(i);
   if(k==='j'){if(own){if(this.now-p.lastJ<.29){this.move(i,'TWEEN');p.lastJ=-10;}else{this.move(i,'CROSSOVER');p.lastJ=this.now;}}else this.reach(i);}
   if(k==='k'){if(own)this.move(i,'STEPBACK');else this.jump(i,'rebound');}
@@ -113,11 +113,11 @@ class Game {
  }
  shoot(i,timing){
   const p=this.players[i];if(this.phase!=='held'||this.owner!==i||p.stun>0)return;
-  const z=this.zone(i),{c,d}=z,dunk=p.keys.has('shift')&&d<2.4&&rating(p,'dunk')>=65&&rating(p,'vertical')>=50,err=Math.abs(timing-z.mid),perfect=err<=z.half,chance=clamp(.48+(z.rating-75)*.009-err*2-c*.56+z.boost*.025-Math.max(0,d-6.75)*.065,.015,.82),made=perfect?d<10.8:Math.random()<(dunk?clamp(.62+(rating(p,'dunk')-65)*.009-c*.65-err*1.4+z.boost*.025,.02,.88):chance);
+  const z=this.zone(i),{c,d}=z,dunk=p.keys.has('shift')&&d<2.4&&rating(p,'dunk')>=65&&rating(p,'vertical')>=50,err=Math.abs(timing-z.mid),perfect=err<=z.half,chance=clamp(.48+(z.rating-75)*.009-err*2.65-c*.56+z.boost*.025-Math.max(0,d-6.75)*.065,.015,.82),made=perfect?d<10.8:Math.random()<(dunk?clamp(.62+(rating(p,'dunk')-65)*.009-c*.65-err*1.4+z.boost*.025,.02,.88):chance);
   this.lastShotWho=i;const missSide=Math.random()<.5?-1:1,posterDef=this.selectPosterDefender(i,c,dunk),poster=posterDef!==null?this.posterWindow(posterDef,i):null;
   this.shot={who:i,points:d>=6.75?3:2,t:0,layup:!dunk&&d<2.4,dur:dunk?.72:d<2.4?.62:clamp(.48+d*.072,.74,1.2),start:{x:p.x,y:2.05,z:p.z},end:{x:made?0:missSide*(.37+Math.random()*.35),y:3.05,z:made?hoop.z:hoop.z+(Math.random()-.5)*.75},height:dunk?.55:d<2.4?.62:1.04+d*.15,made,perfect,dunk,posterDef,posterMid:poster?.mid??null,posterHalf:poster?.half??null,posterDur:poster?.dur??0,posterChance:poster?.chance??0,posterTried:false,posterSuccess:false,posterBy:null,posterLabel:dunk&&posterDef!==null};
   this.phase='flight';p.charge=null;p.dunking=dunk;p.posterPose=!!(dunk&&posterDef!==null);p.jump=p.jumpDur=dunk?.72:.45;if(dunk)p.face=Math.atan2(-p.x,p.z-hoop.z);
-  this.sayFor(i,(dunk?'DUNK · ':d<2.4?'LAYUP · ':'')+(perfect?'GREEN RELEASE':timing<z.mid?'EARLY RELEASE':'LATE RELEASE')+' · '+Math.round(c*100)+'% CONTEST','OPPONENT SHOT · '+Math.round(c*100)+'% CONTEST',1.3);
+  this.sayFor(i,(dunk?'DUNK · ':d<2.4?'LAYUP · ':'')+(perfect?'GREEN RELEASE':timing<z.mid?'EARLY':'LATE')+(perfect?'':' '+Math.round(err*(p.chargeTime||.75)*1000)+(timing>=1?'+':'')+' ms')+' · '+Math.round(c*100)+'% CONTEST','OPPONENT SHOT · '+Math.round(c*100)+'% CONTEST',1.3);
  }
  posterBlock(i){
   const s=this.shot;if(this.phase!=='flight'||!s?.dunk||s.posterDef!==i||s.posterTried)return false;
@@ -141,7 +141,7 @@ class Game {
   }
   if(this.phase==='held'){
     this.clock-=dt;if(this.clock<=0){this.reset(this.opponent(this.owner));this.say('SHOT CLOCK VIOLATION');return;}
-    const w=this.players[this.owner];if(w.charge!==null)w.charge=Math.min(1,w.charge+dt/(w.chargeTime||1.05));Object.assign(this.ball,{x:w.x+w.hand*.32,z:w.z-.12,y:w.charge!==null?1.55:.22+.85*Math.abs(Math.sin(w.dribble*8.6))});
+    const w=this.players[this.owner];if(w.charge!==null)w.charge=Math.min(1,w.charge+dt/(w.chargeTime||.75));Object.assign(this.ball,{x:w.x+w.hand*.32,z:w.z-.12,y:w.charge!==null?1.55:.22+.85*Math.abs(Math.sin(w.dribble*8.6))});
   }
   else if(this.phase==='pass'){
     this.clock-=dt;if(this.clock<=0){this.reset(this.opponent(this.passData.from));this.say('SHOT CLOCK VIOLATION');return;}
@@ -171,7 +171,7 @@ class Game {
     if(b.t>.18&&i!==undefined){this.take(i);this.sayFor(i,'REBOUND!','OPPONENT REBOUND');}else if(b.t>8)this.take(near[0]);
   }
  }
- snapshot(){return {pace:2,players:this.players.map(({keys,build,...p})=>({...p,guard:keys.has('h'),size:build.h/75})),score:this.score,owner:this.owner,phase:this.phase,clock:this.clock,ball:this.ball,shot:this.shot?{who:this.shot.who,layup:this.shot.layup,dunk:this.shot.dunk,t:this.shot.t,dur:this.shot.dur,posterDef:this.shot.posterDef,posterMid:this.shot.posterMid,posterHalf:this.shot.posterHalf,posterDur:this.shot.posterDur,posterTried:this.shot.posterTried,posterSuccess:this.shot.posterSuccess,posterBy:this.shot.posterBy}:null,notice:this.notice,noticeTime:this.noticeTime,zones:this.players.map((_,i)=>this.zone(i)),winner:this.winner};}
+ snapshot(){return {pace:3,players:this.players.map(({keys,build,...p})=>({...p,guard:keys.has('h'),size:build.h/75})),score:this.score,owner:this.owner,phase:this.phase,clock:this.clock,ball:this.ball,shot:this.shot?{who:this.shot.who,layup:this.shot.layup,dunk:this.shot.dunk,t:this.shot.t,dur:this.shot.dur,posterDef:this.shot.posterDef,posterMid:this.shot.posterMid,posterHalf:this.shot.posterHalf,posterDur:this.shot.posterDur,posterTried:this.shot.posterTried,posterSuccess:this.shot.posterSuccess,posterBy:this.shot.posterBy}:null,notice:this.notice,noticeTime:this.noticeTime,zones:this.players.map((_,i)=>this.zone(i)),winner:this.winner};}
 }
 module.exports=Game;
 
