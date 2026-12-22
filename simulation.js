@@ -4,7 +4,7 @@ function player(b,i){
   return {
     build:validate(b),x:0,z:0,vx:0,vz:0,face:0,...appearance(b),team:i%2,number:i+1,
     jump:0,jumpDur:.65,move:0,hand:1,dribble:0,moveType:'',cool:0,block:0,steal:0,rebound:0,
-    reach:0,reachCounter:false,stun:0,stunMax:1,stunSide:1,keys:new Set(),charge:null,lastJ:-10,
+    reach:0,reachCounter:false,stun:0,stunMax:1,stunSide:1,keys:new Set(),fake:0,charge:null,lastJ:-10,
     screen:false,screenMoving:false,screenCooldown:0,dunking:false,posterPose:false,chase:false
   };
 }
@@ -19,7 +19,30 @@ const appearance=b=>({
 const rating=(p,k)=>p.build.attrs[k],tier=(p,k)=>badge(p.build,k);
 
 // Motion is integrated in court units. Use the same response curve on both courts.
+// Read the direction on release. Carry a recently released movement key
+// through the tap so a moving player can plant without a held direction.
+function pumpFake(w,held){
+  let dx=+held.has('d')-+held.has('a'),dz=+held.has('s')-+held.has('w');
+  if(!dx&&!dz&&Math.hypot(w.vx,w.vz)>.85){dx=w.vx;dz=w.vz}
+  const len=Math.hypot(dx,dz)||1;
+  w.fake=.34;w.fakeX=dx/len;w.fakeZ=dz/len;
+  w.move=0;w.dribble=0;
+  w.vx=w.fakeX*5.6;w.vz=w.fakeZ*(dz>0?6.25:4.8);
+}
+function plantFake(w,dt){
+  const time=Math.min(dt,w.fake),a=1-w.fake/.34;
+  w.fake=Math.max(0,w.fake-time);
+  const b=1-w.fake/.34;
+  const stride=ease(b)-ease(a);
+  function ease(x){return 1-(1-x)**2.35}
+  w.x=clamp(w.x+w.fakeX*.87*stride,-7,7);
+  w.z=clamp(w.z+w.fakeZ*(w.fakeZ>0?1.08:.68)*stride,.7,13.6);
+  w.vx=w.fakeX*5.6*(1-b);w.vz=w.fakeZ*5.6*(1-b);
+  w.face=Math.atan2(-w.x,w.z-hoop.z);
+  w.dribble=0;
+}
 function drive(w,dx,dz,speed,dt,agility){
+  if(w.fake>0&&w.stun<=0){plantFake(w,dt);return;}
   if(w.stun>0){
     w.vx*=Math.exp(-4.2*dt);w.vz*=Math.exp(-4.2*dt);
   }else{
@@ -55,12 +78,12 @@ class Game {
   for(let j=0;j<this.players.length;j++)Object.assign(this.players[j],{
     x:j===i?0:Math.floor(j/2)===0?.25:(Math.floor(j/2)===1?-3.6:3.6),
     z:j===i?8.5:this.players[j].team===this.players[i].team?9.8:6.5,
-    vx:0,vz:0,jump:0,block:0,steal:0,rebound:0,cool:0,move:0,reach:0,reachCounter:false,stun:0,
-    charge:null,lastJ:-10,screen:false,screenMoving:false,screenCooldown:0,dunking:false,posterPose:false,chase:false
+    vx:0,vz:0,fake:0,jump:0,block:0,steal:0,rebound:0,cool:0,move:0,reach:0,reachCounter:false,stun:0,
+    fake:0,charge:null,lastJ:-10,screen:false,screenMoving:false,screenCooldown:0,dunking:false,posterPose:false,chase:false
   });
   this.sayFor(i,'YOUR BALL','OPPONENT BALL');
  }
- take(i){this.owner=i;this.phase='held';this.clock=24;this.shot=this.loose=null;for(const p of this.players){p.charge=null;p.reach=0;p.reachCounter=false;p.lastJ=-10;p.stun=0;p.posterPose=false;}this.sayFor(i,'YOUR BALL','OPPONENT BALL');}
+ take(i){this.owner=i;this.phase='held';this.clock=24;this.shot=this.loose=null;for(const p of this.players){p.fake=0;p.charge=null;p.reach=0;p.reachCounter=false;p.lastJ=-10;p.stun=0;p.posterPose=false;}this.sayFor(i,'YOUR BALL','OPPONENT BALL');}
  contest(i){
   const p=this.players[i];
   return Math.max(0,...this.enemy(i).map(j=>{
@@ -85,16 +108,22 @@ class Game {
  }
  input(i,k,down){
   if(this.winner!==null)return;const p=this.players[i];if(!['w','a','s','d','j','k','h',' ','i','shift','o'].includes(k))return;
-  if(!down){p.keys.delete(k);if(k==='h'&&p.charge!==null){const t=p.charge;p.charge=null;this.shoot(i,t);}return;}
+  if(!down){p.keys.delete(k);if(k===' '&&p.charge!==null){
+    const t=p.charge;p.charge=null;
+    if(this.phase==='held'&&this.owner===i&&p.stun<=0){
+      if(t*p.chargeTime<=.18){pumpFake(p,p.keys);this.sayFor(i,'PUMP FAKE','',.38);}
+      else this.shoot(i,t);
+    }
+  }return;}
   if(p.keys.has(k))return;p.keys.add(k);const own=this.phase==='held'&&this.owner===i;
-  if(k==='h'&&own&&p.stun<=0){p.charge=0;p.chargeTime=dist(p,hoop)<2.4?.60:.75;}
+  if(k===' '&&own&&p.stun<=0){p.fake=0;p.charge=0;p.chargeTime=dist(p,hoop)<2.4?.60:.75;}
   if(k==='i'&&own&&p.stun<=0)this.pass(i);
   if(k==='j'){if(own){if(this.now-p.lastJ<.29){this.move(i,'TWEEN');p.lastJ=-10;}else{this.move(i,'CROSSOVER');p.lastJ=this.now;}}else this.reach(i);}
   if(k==='k'){if(own)this.move(i,'STEPBACK');else this.jump(i,'rebound');}
   if(k===' '&&!own){if(!this.posterBlock(i)&&!this.chaseJump(i))this.jump(i,'block');}
  }
- pass(i){const p=this.players[i],mates=this.teammate(i);if(!mates.length||this.owner!==i||this.phase!=='held')return;let dx=+p.keys.has('d')-+p.keys.has('a'),dz=+p.keys.has('s')-+p.keys.has('w');if(!dx&&!dz){dx=Math.sin(p.face);dz=-Math.cos(p.face);}const len=Math.hypot(dx,dz)||1;const inDirection=j=>{const q=this.players[j],d=dist(p,q)||1;return ((q.x-p.x)*dx+(q.z-p.z)*dz)/(len*d)>=Math.cos(Math.PI/3);};const candidates=mates.filter(inDirection);const target=(candidates.length?candidates:mates).sort((a,b)=>dist(p,this.players[a])-dist(p,this.players[b]))[0];const end=this.players[target],start={...this.ball};p.charge=null;this.passData={from:i,to:target,t:0,dur:clamp(dist(p,end)/(9+rating(p,'pass')*.065+tier(p,'Floor General')*.85),.2,.8),start};this.phase='pass';this.sayFor(i,'PASS','OPPONENT PASS',.6);}
- clear(i){this.players[i].keys.clear();this.players[i].charge=null;}
+ pass(i){const p=this.players[i],mates=this.teammate(i);if(!mates.length||this.owner!==i||this.phase!=='held')return;let dx=+p.keys.has('d')-+p.keys.has('a'),dz=+p.keys.has('s')-+p.keys.has('w');if(!dx&&!dz){dx=Math.sin(p.face);dz=-Math.cos(p.face);}const len=Math.hypot(dx,dz)||1;const inDirection=j=>{const q=this.players[j],d=dist(p,q)||1;return ((q.x-p.x)*dx+(q.z-p.z)*dz)/(len*d)>=Math.cos(Math.PI/3);};const candidates=mates.filter(inDirection);const target=(candidates.length?candidates:mates).sort((a,b)=>dist(p,this.players[a])-dist(p,this.players[b]))[0];const end=this.players[target],start={...this.ball};p.fake=0;p.charge=null;this.passData={from:i,to:target,t:0,dur:clamp(dist(p,end)/(9+rating(p,'pass')*.065+tier(p,'Floor General')*.85),.2,.8),start};this.phase='pass';this.sayFor(i,'PASS','OPPONENT PASS',.6);}
+ clear(i){this.players[i].keys.clear();this.players[i].charge=null;this.players[i].fake=0;}
  jump(i,type){const p=this.players[i];if(p.jump>0||p.stun>0)return;p.jump=p.jumpDur=.65;p[type]=.65;}
  chaseJump(i){
   const s=this.shot,p=this.players[i];if(this.phase!=='flight'||!s||p.team===this.players[s.who].team||p.jump>0||p.stun>0||dist(s.start,hoop)>4.5||s.t/s.dur>.72||!p.keys.has('shift')||rating(p,'block')<55||rating(p,'vertical')<50)return false;
@@ -103,7 +132,7 @@ class Game {
   p.chase=true;p.jump=p.jumpDur=.72;p.block=.72;return true;
  }
  chaseHit(i,s,t){const p=this.players[i],progress=1-p.jump/p.jumpDur;if(!p.chase||p.block<=0||p.stun>0||progress<.16||progress>.78||t>.82)return false;const reach=.87+(rating(p,'block')-55)*.012+tier(p,'Rim Protector')*.11;const height=1.85*p.build.h/75+Math.sin(Math.PI*progress)*(.80+(rating(p,'vertical')-50)*.012)+.55;return dist(p,this.ball)<reach&&this.ball.y<=height&&this.ball.y>1.5;}
- move(i,type){const p=this.players[i];if(this.phase!=='held'||this.owner!==i||p.stun>0||(p.cool>0&&type!=='TWEEN'))return;const h=rating(p,'handle'),burst=.77+(h-60)*.009+tier(p,'Quick Burst')*.075;p.hand*=-1;p.moveType=type;p.move=type==='STEPBACK'?.4:.34;p.cool=clamp(.26-(h-60)*.003,.145,.29);p.dribble=0;if(type==='STEPBACK'){const dx=p.x,dz=p.z-hoop.z,n=Math.hypot(dx,dz)||1;p.vx=dx/n*9.35*burst;p.vz=dz/n*9.35*burst;}else{cutBurst(p,p.keys,type,burst);}for(const j of this.enemy(i)){const a=this.players[j];if(a.reach>0&&dist(p,a)<1.75)a.reachCounter=true;}this.sayFor(i,type,'OPPONENT '+type,.65);}
+ move(i,type){const p=this.players[i];if(this.phase!=='held'||this.owner!==i||p.stun>0||(p.cool>0&&type!=='TWEEN'))return;const h=rating(p,'handle'),burst=.77+(h-60)*.009+tier(p,'Quick Burst')*.075;p.fake=0;p.hand*=-1;p.moveType=type;p.move=type==='STEPBACK'?.4:.34;p.cool=clamp(.26-(h-60)*.003,.145,.29);p.dribble=0;if(type==='STEPBACK'){const dx=p.x,dz=p.z-hoop.z,n=Math.hypot(dx,dz)||1;p.vx=dx/n*9.35*burst;p.vz=dz/n*9.35*burst;}else{cutBurst(p,p.keys,type,burst);}for(const j of this.enemy(i)){const a=this.players[j];if(a.reach>0&&dist(p,a)<1.75)a.reachCounter=true;}this.sayFor(i,type,'OPPONENT '+type,.65);}
  reach(i){const p=this.players[i],a=this.players[this.owner];if(p.steal>0||p.stun>0||this.phase!=='held'||p.team===a.team)return;p.steal=.72;if(dist(p,a)>1.45){this.sayFor(i,'OUT OF REACH','MISSED REACH',.6);return;}p.reach=.24;p.reachCounter=a.move>0;this.sayFor(i,'STEAL ATTEMPT','DEFENDER REACHING',.55);}
  resolve(i){const p=this.players[i],a=this.players[this.owner];if(this.phase!=='held'||p.team===a.team||p.stun>0)return;const counter=p.reachCounter;p.reachCounter=false;const h=rating(a,'handle'),chance=h<80?0:clamp(.22+(h-80)*.028+tier(a,'Ankle Artist')*.065-(rating(p,'perimeter')-80)*.008,.08,.82);if(counter&&Math.random()<chance){p.stun=p.stunMax=.85+(h-80)*.025+tier(a,'Ankle Artist')*.07;p.stunSide=a.hand;p.vx=p.stunSide*1.2;p.vz=0;p.move=p.block=p.steal=0;p.charge=null;p.cool=Math.max(p.cool,p.stun+.4);this.sayFor(this.owner,'ANKLE BREAKER!','ANKLES BROKEN!',1.4);return;}if(dist(p,a)>1.35){this.sayFor(i,'MISSED REACH','MISSED REACH',.55);return;}const steal=clamp((p.keys.has('h')?.50:.37)+(rating(p,'steal')+tier(p,'Pickpocket')*4.5-75)*.009-(h-75)*.009-tier(a,'Ball Security')*.055-(counter?.20:0),.06,.82);if(Math.random()<steal){this.take(i);this.sayFor(i,'STEAL!','BALL STOLEN');}}
  selectPosterDefender(i,c,dunk){
@@ -141,7 +170,7 @@ class Game {
   }
   if(this.phase==='held'){
     this.clock-=dt;if(this.clock<=0){this.reset(this.opponent(this.owner));this.say('SHOT CLOCK VIOLATION');return;}
-    const w=this.players[this.owner];if(w.charge!==null)w.charge=Math.min(1,w.charge+dt/(w.chargeTime||.75));Object.assign(this.ball,{x:w.x+w.hand*.32,z:w.z-.12,y:w.charge!==null?1.55:.22+.85*Math.abs(Math.sin(w.dribble*8.6))});
+    const w=this.players[this.owner];if(w.charge!==null)w.charge=Math.min(1,w.charge+dt/(w.chargeTime||.75));Object.assign(this.ball,{x:w.x+w.hand*.32,z:w.z-.12,y:w.fake>0?1.05+.62*Math.sin(w.fake/.34*Math.PI):w.charge!==null?1.55:.22+.85*Math.abs(Math.sin(w.dribble*8.6))});
   }
   else if(this.phase==='pass'){
     this.clock-=dt;if(this.clock<=0){this.reset(this.opponent(this.passData.from));this.say('SHOT CLOCK VIOLATION');return;}
@@ -171,7 +200,7 @@ class Game {
     if(b.t>.18&&i!==undefined){this.take(i);this.sayFor(i,'REBOUND!','OPPONENT REBOUND');}else if(b.t>8)this.take(near[0]);
   }
  }
- snapshot(){return {pace:3,players:this.players.map(({keys,build,...p})=>({...p,guard:keys.has('h'),size:build.h/75})),score:this.score,owner:this.owner,phase:this.phase,clock:this.clock,ball:this.ball,shot:this.shot?{who:this.shot.who,layup:this.shot.layup,dunk:this.shot.dunk,t:this.shot.t,dur:this.shot.dur,posterDef:this.shot.posterDef,posterMid:this.shot.posterMid,posterHalf:this.shot.posterHalf,posterDur:this.shot.posterDur,posterTried:this.shot.posterTried,posterSuccess:this.shot.posterSuccess,posterBy:this.shot.posterBy}:null,notice:this.notice,noticeTime:this.noticeTime,zones:this.players.map((_,i)=>this.zone(i)),winner:this.winner};}
+ snapshot(){return {pace:4,players:this.players.map(({keys,build,...p})=>({...p,guard:keys.has('h'),size:build.h/75})),score:this.score,owner:this.owner,phase:this.phase,clock:this.clock,ball:this.ball,shot:this.shot?{who:this.shot.who,layup:this.shot.layup,dunk:this.shot.dunk,t:this.shot.t,dur:this.shot.dur,posterDef:this.shot.posterDef,posterMid:this.shot.posterMid,posterHalf:this.shot.posterHalf,posterDur:this.shot.posterDur,posterTried:this.shot.posterTried,posterSuccess:this.shot.posterSuccess,posterBy:this.shot.posterBy}:null,notice:this.notice,noticeTime:this.noticeTime,zones:this.players.map((_,i)=>this.zone(i)),winner:this.winner};}
 }
 module.exports=Game;
 
